@@ -1,0 +1,18 @@
+[
+  {
+    "Name": "codex",
+    "Command": "codex",
+    "SyncPairs": []
+  },
+  {
+    "Name": "goose",
+    "Command": "goose",
+    "SyncPairs": [
+      {
+        "Label": "config.yaml",
+        "Primary": "E:\\CLI-Tools\\goose\\config\\config.yaml",
+        "Sync": "C:\\Users\\<USER>\\AppData\\Roaming\\Block\\goose\\config\\config.yaml"
+      }
+    ]
+  }
+]

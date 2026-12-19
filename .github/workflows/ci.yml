@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Syntax check PowerShell scripts
+        shell: pwsh
+        run: |
+          $files = @('healthcheck.ps1', 'tests/healthcheck.Tests.ps1')
+          foreach ($f in $files) {
+            $errs = $null
+            $tokens = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$errs)
+            if ($errs.Count -gt 0) {
+              $errs | ForEach-Object { Write-Error "$($f): $($_.Message)" }
+              exit 1
+            }
+            Write-Host "Syntax OK: $f"
+          }
+
+      - name: Validate example config JSON
+        shell: pwsh
+        run: |
+          $data = Get-Content -LiteralPath 'engines.example.json' -Raw | ConvertFrom-Json
+          if (-not $data -or $data.Count -lt 1) {
+            throw 'engines.example.json must contain at least one entry'
+          }
+          Write-Host "JSON OK: $($data.Count) entries"
+
+      - name: Install Pester 5
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version.Major -eq 5 })) {
+            Install-Module -Name Pester -MinimumVersion 5.0.0 -MaximumVersion 5.99.99 -Force -SkipPublisherCheck -Scope CurrentUser
+          }
+
+      - name: Run Pester tests
+        shell: pwsh
+        run: |
+          Import-Module Pester -RequiredVersion (Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version.Major -eq 5 } | Sort-Object Version -Descending | Select-Object -First 1).Version
+          Invoke-Pester -Path './tests/healthcheck.Tests.ps1' -Output Detailed -CI
