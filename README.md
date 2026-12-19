@@ -1,5 +1,7 @@
 # Multi-Agent Healthcheck & Routing Playbook
 
+[![CI](https://github.com/shu0819-sjy/multi-agent-healthcheck/actions/workflows/ci.yml/badge.svg)](https://github.com/shu0819-sjy/multi-agent-healthcheck/actions/workflows/ci.yml)
+
 A lightweight, **zero-token** local health-check tool and engineering playbook for developers running multiple AI coding CLIs / agent engines side by side on Windows.
 
 > **Why this exists:** Before spending expensive LLM tokens debugging "why an agent broke," deterministic local checks (binary resolution, shim timeouts, config hash sync across drives, junction integrity, and minimal smoke tests) catch ~80% of real-world failures in under 2 seconds.
