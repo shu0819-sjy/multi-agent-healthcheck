@@ -1,52 +1,51 @@
-name: CI
+﻿name: CI
 
 on:
   push:
-    branches: [ main, master ]
   pull_request:
-    branches: [ main, master ]
+
+permissions:
+  contents: read
 
 jobs:
-  test:
+  healthcheck-tests:
+    name: Tests (${{ matrix.shell }})
     runs-on: windows-latest
-
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
     steps:
-      - name: Checkout repository
+      - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Syntax check PowerShell scripts
-        shell: pwsh
+      - name: Validate PowerShell syntax and sample configuration
+        shell: ${{ matrix.shell }}
         run: |
-          $files = @('healthcheck.ps1', 'tests/healthcheck.Tests.ps1')
-          foreach ($f in $files) {
-            $errs = $null
+          $ErrorActionPreference = 'Stop'
+          foreach ($scriptPath in @('healthcheck.ps1', 'tests/healthcheck.Tests.ps1')) {
             $tokens = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$errs)
-            if ($errs.Count -gt 0) {
-              $errs | ForEach-Object { Write-Error "$($f): $($_.Message)" }
-              exit 1
+            $parseErrors = $null
+            $resolvedPath = (Resolve-Path -LiteralPath $scriptPath).Path
+            [System.Management.Automation.Language.Parser]::ParseFile($resolvedPath, [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count -gt 0) {
+              $parseErrors | ForEach-Object { Write-Error $_.Message }
+              throw "PowerShell syntax check failed for $scriptPath"
             }
-            Write-Host "Syntax OK: $f"
           }
-
-      - name: Validate example config JSON
-        shell: pwsh
-        run: |
-          $data = Get-Content -LiteralPath 'engines.example.json' -Raw | ConvertFrom-Json
-          if (-not $data -or $data.Count -lt 1) {
-            throw 'engines.example.json must contain at least one entry'
-          }
-          Write-Host "JSON OK: $($data.Count) entries"
+          Get-Content -LiteralPath 'engines.example.json' -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop | Out-Null
 
       - name: Install Pester 5
-        shell: pwsh
-        run: |
-          if (-not (Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version.Major -eq 5 })) {
-            Install-Module -Name Pester -MinimumVersion 5.0.0 -MaximumVersion 5.99.99 -Force -SkipPublisherCheck -Scope CurrentUser
-          }
+        shell: ${{ matrix.shell }}
+        run: Install-Module -Name Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force
 
-      - name: Run Pester tests
-        shell: pwsh
+      - name: Run Pester 5 tests
+        shell: ${{ matrix.shell }}
         run: |
-          Import-Module Pester -RequiredVersion (Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version.Major -eq 5 } | Sort-Object Version -Descending | Select-Object -First 1).Version
-          Invoke-Pester -Path './tests/healthcheck.Tests.ps1' -Output Detailed -CI
+          Import-Module Pester -RequiredVersion 5.7.1 -Force
+          $configuration = New-PesterConfiguration
+          $configuration.Run.Path = './tests/healthcheck.Tests.ps1'
+          $configuration.Run.Exit = $true
+          $configuration.Output.Verbosity = 'Detailed'
+          $configuration.Output.CIFormat = 'GithubActions'
+          Invoke-Pester -Configuration $configuration

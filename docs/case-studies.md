@@ -37,3 +37,10 @@ These postmortems summarize real infrastructure debugging patterns from running 
 - **Root Cause:** The earlier CLI smoke test had auto-spawned a background daemon process that inherited a short-lived worker's ephemeral `TEMP` directory. Once the worker exited and that folder was cleaned up, SQLite could no longer create temporary files for WAL writes.
 - **Fix:** Verified the stale daemon PID command line, stopped it cleanly, and sent a fresh turn to let the host spawn a new gateway with a valid `TEMP` path. Verified round-trip messaging succeeded.
 - **Takeaway:** Always verify the real caller integration path after CLI recovery ("Done != Working").
+
+## Case 5: Version Probe Blocked by Full Redirected Pipes
+
+- **Symptom:** A version check appeared to time out when a command wrote enough output to both standard output and standard error.
+- **Root Cause:** The parent process waited for the child to exit before reading either redirected stream. Once a pipe buffer filled, the child blocked on its write and could not exit.
+- **Fix:** Start asynchronous reads for both streams before waiting for the child. On timeout, stop the command process tree and return the existing `TIMEOUT` status.
+- **Validation:** A local test shim writes more than a pipe buffer to each stream and confirms the version is still detected. A separate slow shim confirms timeout handling.
