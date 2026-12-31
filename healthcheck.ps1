@@ -1,6 +1,8 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$ConfigPath = (Join-Path $PSScriptRoot 'engines.json'),
+    [ValidateRange(100, 60000)]
+    [int]$ProbeTimeoutMs = 5000,
     [switch]$PassThru
 )
 
@@ -9,16 +11,27 @@ param(
 $ErrorActionPreference = 'SilentlyContinue'
 
 if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
-    Write-Error "Config not found: $ConfigPath (copy engines.example.json to engines.json first)"
+    Write-Error "Config not found: $ConfigPath (copy engines.example.json to engines.json first)" -ErrorAction Continue
     exit 2
 }
 
-$entries = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json
+try {
+    $configJson = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 -ErrorAction Stop
+    $entries = ConvertFrom-Json -InputObject $configJson -ErrorAction Stop
+} catch {
+    Write-Error "Config is not valid UTF-8 JSON: $ConfigPath" -ErrorAction Continue
+    exit 2
+}
 
 function Get-CommandVersionSafe {
-    param([string]$Source)
+    param(
+        [string]$Source,
+        [int]$TimeoutMs
+    )
     if (-not $Source) { return 'NOT_INSTALLED' }
     $proc = $null
+    $stdoutTask = $null
+    $stderrTask = $null
     try {
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.UseShellExecute = $false
@@ -45,11 +58,22 @@ function Get-CommandVersionSafe {
         $proc = New-Object System.Diagnostics.Process
         $proc.StartInfo = $psi
         if (-not $proc.Start()) { return 'START_FAILED' }
-        if (-not $proc.WaitForExit(5000)) {
-            try { $proc.Kill() } catch { }
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit($TimeoutMs)) {
+            $taskkillPath = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+            if (Test-Path -LiteralPath $taskkillPath -PathType Leaf) {
+                try {
+                    & $taskkillPath /PID $proc.Id /T /F 2>$null | Out-Null
+                } catch { }
+            }
+            if (-not $proc.HasExited) {
+                try { $proc.Kill() } catch { }
+            }
+            try { $proc.WaitForExit(2000) | Out-Null } catch { }
             return 'TIMEOUT'
         }
-        $output = ($proc.StandardOutput.ReadToEnd()) + "`n" + ($proc.StandardError.ReadToEnd())
+        $output = $stdoutTask.Result + "`n" + $stderrTask.Result
         $match = [regex]::Match($output, '(?<!\d)(\d+\.\d+(?:\.\d+){0,2})(?!\d)')
         if ($match.Success) { return $match.Groups[1].Value }
         return $(if ($proc.ExitCode -eq 0) { 'UNKNOWN' } else { 'COMMAND_FAILED' })
@@ -78,7 +102,7 @@ function Test-SyncPairs {
 
 $results = foreach ($e in $entries) {
     $cmd = Get-Command -Name $e.Command -ErrorAction SilentlyContinue | Select-Object -First 1
-    $ver = Get-CommandVersionSafe -Source $(if ($cmd) { [string]$cmd.Source } else { $null })
+    $ver = Get-CommandVersionSafe -Source $(if ($cmd) { [string]$cmd.Source } else { $null }) -TimeoutMs $ProbeTimeoutMs
     $sync = Test-SyncPairs -Pairs $e.SyncPairs
     $status = if ($ver -in @('NOT_INSTALLED','START_FAILED','TIMEOUT','COMMAND_FAILED','CHECK_FAILED','UNKNOWN') -or $sync -like 'ABNORMAL*') { 'ABNORMAL' } else { 'OK' }
     [PSCustomObject]@{

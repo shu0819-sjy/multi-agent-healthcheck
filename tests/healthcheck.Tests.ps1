@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 
 BeforeAll {
     $script:RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -14,6 +14,15 @@ Describe 'multi-agent-healthcheck' {
             $missing = Join-Path $TestDrive 'does-not-exist.json'
             $proc = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
                 -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script:HealthcheckPath`" -ConfigPath `"$missing`"" `
+                -Wait -PassThru -NoNewWindow
+            $proc.ExitCode | Should -Be 2
+        }
+
+        It 'exits with code 2 when config is not valid JSON' {
+            $cfg = Join-Path $TestDrive 'invalid.json'
+            Set-Content -LiteralPath $cfg -Value '{ invalid json' -Encoding UTF8
+            $proc = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') `
+                -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script:HealthcheckPath`" -ConfigPath `"$cfg`"" `
                 -Wait -PassThru -NoNewWindow
             $proc.ExitCode | Should -Be 2
         }
@@ -114,6 +123,55 @@ Describe 'multi-agent-healthcheck' {
                 $result = @(& $script:HealthcheckPath -ConfigPath $cfg -PassThru)
                 $result[0].Version | Should -Be '2.3.4'
                 $result[0].Status | Should -Be 'OK'
+            } finally {
+                $env:PATH = $oldPath
+            }
+        }
+
+        It 'drains both output streams and handles UTF-8 config under paths with spaces' {
+            $shimDir = Join-Path $TestDrive 'tools with spaces'
+            New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+            @(
+                '@echo off'
+                'for /L %%i in (1,1,6000) do @echo fakecli 4.5.6'
+                'for /L %%i in (1,1,6000) do @echo diagnostic 1>&2'
+            ) | Set-Content -LiteralPath (Join-Path $shimDir 'fakecli.cmd') -Encoding ASCII
+
+            $oldPath = $env:PATH
+            try {
+                $env:PATH = "$shimDir;$oldPath"
+                $cfg = Join-Path $TestDrive '配置 with spaces.json'
+                @(@{ Name = '测试引擎'; Command = 'fakecli.cmd'; SyncPairs = @() }) |
+                    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $cfg -Encoding UTF8
+
+                $result = @(& $script:HealthcheckPath -ConfigPath $cfg -ProbeTimeoutMs 5000 -PassThru)
+                $result.Count | Should -Be 1
+                $result[0].Engine | Should -Be '测试引擎'
+                $result[0].Version | Should -Be '4.5.6'
+                $result[0].Status | Should -Be 'OK'
+            } finally {
+                $env:PATH = $oldPath
+            }
+        }
+
+        It 'returns TIMEOUT and stops the process tree when a version command stalls' {
+            $shimDir = Join-Path $TestDrive 'slow shim'
+            New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+            @(
+                '@echo off'
+                '%SystemRoot%\System32\ping.exe -n 20 127.0.0.1 >nul'
+            ) | Set-Content -LiteralPath (Join-Path $shimDir 'slowcli.cmd') -Encoding ASCII
+
+            $oldPath = $env:PATH
+            try {
+                $env:PATH = "$shimDir;$oldPath"
+                $cfg = Join-Path $TestDrive 'timeout.json'
+                @(@{ Name = 'slowcli'; Command = 'slowcli.cmd'; SyncPairs = @() }) |
+                    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $cfg -Encoding UTF8
+
+                $result = @(& $script:HealthcheckPath -ConfigPath $cfg -ProbeTimeoutMs 300 -PassThru)
+                $result[0].Version | Should -Be 'TIMEOUT'
+                $result[0].Status | Should -Be 'ABNORMAL'
             } finally {
                 $env:PATH = $oldPath
             }
